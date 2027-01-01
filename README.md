@@ -72,3 +72,31 @@ this submodule).
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE.md`.
+
+
+## Optional Mathlib pack
+
+`scripts/build-mathlib-pack.sh` builds a full Mathlib v4.37.1 pack (plus the matching Lean/Lake
+modules) and writes `dist-mathlib/`:
+
+```
+dist-mathlib/
+  mathlib-v4.37.1-pack1-000.pack ... -004.pack   # 128 MiB leangz .ltar containers
+  manifest.json          # module import graph, chunks, offsets, artifact paths
+  meta.json              # small download/status metadata
+  LICENSE-Mathlib
+```
+
+The app downloads those files from the release tag matching the pack id, verifies every chunk
+against the manifest bundled in the APK, and unpacks only the imported module closure with the
+bundled `libleantar.so`. To publish a new pack, push a tag such as
+`mathlib-v4.37.1-pack1` (or run the **Build optional Mathlib pack** workflow with a pack id) and
+copy `manifest.json`/`meta.json` into the parent app's `app/src/main/assets/lean/`. The workflow
+builds the Android Lean runtime first so the Lean/Lake core modules come from the same pinned
+source.
+
+To build locally when a stage1 build already exists:
+
+```
+./scripts/build-mathlib-pack.sh --skip-runtime-build   --host-toolchain "$PWD/build/host-lean"   --core-lib-dir "$PWD/build/stage1/stage/stage1/lib/lean"   --core-src-dir "$PWD/build/stage1/lean4/src"
+```

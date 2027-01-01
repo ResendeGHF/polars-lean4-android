@@ -33,6 +33,9 @@ mkdir -p "$JNI" "$ASSET"
 echo "==> Packaging liblean.so and shared libraries"
 cp "$BIN" "$JNI/liblean.so"
 [ -f "$LIBDIR/libleanshared.so" ] && cp "$LIBDIR/libleanshared.so" "$JNI/libleanshared.so"
+# Lean's cache unpacker (static arm64 executable). The app runs it as libleantar.so to materialize
+# only the Mathlib modules imported by the current file.
+[ -f "$BUILD/bin/leantar" ] && cp "$BUILD/bin/leantar" "$JNI/libleantar.so"
 
 READELF=""
 if [ -n "$NDK" ] && [ -d "$NDK" ]; then
