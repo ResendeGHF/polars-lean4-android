@@ -25,10 +25,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build make pkg-config python3 curl zstd tar git unzip
 
-      - name: Install Android SDK/NDK
-        uses: android-actions/setup-android@v3
-      - name: Install NDK
-        run: sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+      # GitHub-hosted runners already ship the Android SDK. Avoid setup-android@v3 here: it
+      # currently rejects the preinstalled cmdline-tools and runs a removed `sdkmanager tools`
+      # package step on ubuntu-latest. Use the SDK's own sdkmanager directly instead.
+      - name: Install Android NDK 27.0.12077973
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "Android SDK not found at $SDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/cmdline-tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK" >&2
+            exit 1
+          fi
+          "$SDKMANAGER" --version || true
+          (yes | "$SDKMANAGER" --licenses >/dev/null 2>&1) || true
+          "$SDKMANAGER" "ndk;27.0.12077973" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - name: Resolve pack id
         id: pack
@@ -40,13 +63,10 @@ jobs:
           fi
 
       - name: Build Lean runtime and stage1 core artifacts
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
         run: ./scripts/build-release.sh
 
       - name: Build chunked Mathlib pack
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
           PACK_ID: ${{ steps.pack.outputs.id }}
         run: |
           ./scripts/build-mathlib-pack.sh \
