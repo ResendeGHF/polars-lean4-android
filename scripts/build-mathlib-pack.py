@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -321,6 +322,31 @@ def prune_unreachable_core(modules: dict[str, dict], deps: dict[str, list[str]])
     print(f"    kept {len(reachable)} of {len(reachable) + len(removed)} Lean/Lake core modules reachable from Mathlib")
 
 
+def build_sources_zip(modules: dict[str, dict], out_dir: Path, pack_id: str) -> dict:
+    """Package the .lean sources for exactly the modules in the pack (deterministic, stored zip)."""
+    name = f"{pack_id}-sources.zip"
+    out = out_dir / name
+    seen: set[str] = set()
+    count = 0
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+        for module in sorted(modules):
+            info = modules[module]
+            source = info["source_root"] / (str(info["rel_base"]) + ".lean")
+            if not source.is_file():
+                continue
+            arcname = str(info["rel_base"]) + ".lean"
+            if arcname in seen:
+                fail(f"duplicate source archive path: {arcname}")
+            seen.add(arcname)
+            zi = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_STORED
+            zi.create_system = 3
+            zi.external_attr = 0o100644 << 16
+            zf.writestr(zi, source.read_bytes())
+            count += 1
+    return {"name": name, "bytes": out.stat().st_size, "sha256": sha256_file(out), "_files": count}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mathlib-dir", required=True, type=Path)
@@ -454,6 +480,11 @@ def main() -> None:
             close_chunk()
     close_chunk()
 
+    print("==> Building optional source archive")
+    sources = build_sources_zip(modules, out_dir, args.pack_id)
+    source_files = sources.pop("_files")
+    print(f"    {sources['name']}: {source_files} .lean files, {sources['bytes'] / 1024 / 1024:.1f} MiB")
+
     manifest = {
         "format": "polars-lean4-mathlib-pack",
         "version": 1,
@@ -468,6 +499,7 @@ def main() -> None:
         "total_extracted_bytes": sum(m["bytes"] for m in manifest_modules.values()),
         "chunks": chunks,
         "modules": manifest_modules,
+        "sources": sources,
     }
     manifest_path = out_dir / "manifest.json"
     with manifest_path.open("w", encoding="utf-8") as handle:
@@ -475,7 +507,7 @@ def main() -> None:
         handle.write("\n")
     meta = {key: manifest[key] for key in (
         "format", "version", "pack_id", "lean_version", "lean_githash", "mathlib_tag",
-        "mathlib_commit", "base_url", "total_compressed_bytes", "total_extracted_bytes", "chunks",
+        "mathlib_commit", "base_url", "total_compressed_bytes", "total_extracted_bytes", "chunks", "sources",
     )}
     meta["format"] = "polars-lean4-mathlib-pack-meta"
     with (out_dir / "meta.json").open("w", encoding="utf-8") as handle:

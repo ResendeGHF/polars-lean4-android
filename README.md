@@ -84,6 +84,7 @@ dist-mathlib/
   mathlib-v4.37.1-pack1-000.pack ... -004.pack   # 128 MiB leangz .ltar containers
   manifest.json          # module import graph, chunks, offsets, artifact paths
   meta.json              # small download/status metadata
+  mathlib-v4.37.1-pack1-sources.zip  # optional .lean sources for go-to-definition (~111 MB)
   LICENSE-Mathlib
 ```
 
