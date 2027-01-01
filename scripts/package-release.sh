@@ -6,12 +6,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD=""
 OUT="$ROOT/dist"
 NDK="${ANDROID_NDK_HOME:-}"
+GMP_PREFIX="${GMP_PREFIX:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --stage) BUILD="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --ndk) NDK="$2"; shift 2 ;;
+    --gmp) GMP_PREFIX="$2"; shift 2 ;;
     -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -48,6 +50,9 @@ copy_needed() {
       "$BUILD/../../libuv-build" \
       "$BUILD/../../libuv" \
       "$BUILD/../../openssl-install/lib" \
+      "$GMP_PREFIX/lib" \
+      "$BUILD/../../gmp-install/lib" \
+      "$BUILD/../../../gmp-install/lib" \
       "$BUILD/../../../libuv-build" \
       "$BUILD/../../../stage/stage1/lib/lean" \
       "$BUILD/../../../stage/stage1/lib" \
@@ -66,7 +71,26 @@ copy_needed "$BIN"
 for f in "$JNI"/*.so; do
   [ -f "$f" ] && copy_needed "$f"
 done
-chmod +x "$JNI/liblean.so"
+chmod 755 "$JNI"/*.so
+
+# Fail the package if a bundled ELF needs a non-system shared library we did not copy.
+if [ -n "$READELF" ] && [ -x "$READELF" ]; then
+  missing=""
+  for f in "$JNI"/*.so; do
+    [ -f "$f" ] || continue
+    while read -r lib; do
+      [ -n "$lib" ] || continue
+      case "$lib" in
+        libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libz.so) continue ;;
+      esac
+      [ -f "$JNI/$lib" ] || missing="$missing $lib"
+    done < <("$READELF" -d "$f" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF); print $NF}')
+  done
+  if [ -n "$missing" ]; then
+    echo "error: missing NEEDED shared libraries:$missing" >&2
+    exit 1
+  fi
+fi
 
 # Strip debug symbols where the NDK toolchain provides llvm-strip; keep dynamic symbols.
 STRIP=""
@@ -77,7 +101,7 @@ if [ -n "$STRIP" ] && [ -x "$STRIP" ]; then
   for f in "$JNI"/*.so; do
     [ -f "$f" ] && "$STRIP" --strip-unneeded "$f" 2>/dev/null || true
   done
-  chmod +x "$JNI/liblean.so"
+  chmod 755 "$JNI"/*.so
 fi
 
 echo "==> Packaging Core/Std oleans"
@@ -85,7 +109,6 @@ python3 - "$LIBDIR" "$ASSET/olean.zip" <<'PY'
 import os, sys, zipfile
 libdir, out = sys.argv[1], sys.argv[2]
 roots = ["Init", "Std"]
-top = ["Init.olean", "Std.olean", "Init.ilean", "Std.ilean"]
 exts = (".olean", ".ilean", ".olean.server", ".olean.private")
 count = 0
 with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -101,7 +124,13 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
                     z.write(p, arc); count += 1
         elif os.path.isfile(base):
             z.write(base, os.path.join("lib", "lean", root)); count += 1
-    for name in top:
+    # Top-level Init/Std modules also need their .olean.server / .olean.private companions
+    # (Lean's LSP server opens Init.olean.server for the prelude).
+    for name in sorted(os.listdir(libdir)):
+        if not (name.startswith("Init.") or name.startswith("Std.")):
+            continue
+        if not name.endswith(exts):
+            continue
         p = os.path.join(libdir, name)
         if os.path.isfile(p):
             z.write(p, os.path.join("lib", "lean", name)); count += 1
@@ -109,6 +138,10 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
         raise SystemExit("no Core/Std olean files found under " + libdir)
 print(f"packaged {count} Core/Std library files")
 PY
+
+# Minimal TZif database for UTC: Lean's LSP watchdog reads the local timezone via TZ;
+# Android has no /etc/localtime, so the app points TZ at this file.
+cp "$ROOT/assets/UTC" "$ASSET/UTC"
 
 echo "==> Writing manifest and checksums"
 python3 - "$OUT" <<'PY'

@@ -54,9 +54,11 @@ this submodule).
 
 ## Runtime notes
 
+- Lean is built with GMP 6.3.0 (`USE_GMP=ON`) so its `.olean` bignum encoding matches the host
+  stage0 toolchain; `libgmp.so` is packaged next to the other native libraries.
 - The `lean --server` process is started with `LEAN_PATH` pointing at the extracted Core/Std
-  oleans, `LEAN_HOME` at the runtime directory and `LD_LIBRARY_PATH` at the app's native library
-  directory.
+  oleans, `LEAN_HOME` at the runtime directory, `TZ` at a bundled UTC TZif file (Android has no
+  `/etc/localtime`), and `LD_LIBRARY_PATH` at the app's native library directory.
 - Polars Notes speaks LSP directly over the process's stdio (Content-Length framing); no
   loopback WebSocket, Termux, or server URL is required.
 - Android 11+ requires `android:allowNativeHeapPointerTagging="false"` in the host app manifest

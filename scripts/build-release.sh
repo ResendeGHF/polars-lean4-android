@@ -78,17 +78,18 @@ fi
 STAGE_BUILD="$BUILD/stage1"
 echo "==> Building Lean $LEAN_VERSION stage1 for arm64-v8a"
 bash "$ROOT/scripts/build-stage1.sh" --ndk "$NDK" --host-toolchain "$HOST_TOOLCHAIN" --build-dir "$STAGE_BUILD"
+GMP_PREFIX="${GMP_PREFIX:-$STAGE_BUILD/gmp-install}"
 
 STAGE="$STAGE_BUILD/stage/stage1"
 [ -x "$STAGE/bin/lean" ] || { echo "stage1/bin/lean missing; check $STAGE_BUILD/build.log" >&2; exit 1; }
 
 echo "==> Packaging dist"
-bash "$ROOT/scripts/package-release.sh" --stage "$STAGE" --out "$OUT" --ndk "$NDK"
+bash "$ROOT/scripts/package-release.sh" --stage "$STAGE" --out "$OUT" --ndk "$NDK" --gmp "$GMP_PREFIX"
 
 if [ -n "$INSTALL_TO" ]; then
   APP="$(cd "$INSTALL_TO" && pwd)"
   mkdir -p "$APP/src/main/jniLibs/arm64-v8a" "$APP/src/main/assets/lean"
   cp "$OUT"/arm64-v8a/*.so "$APP/src/main/jniLibs/arm64-v8a/"
-  cp "$OUT/assets/lean/olean.zip" "$APP/src/main/assets/lean/olean.zip"
+  cp "$OUT"/assets/lean/. "$APP/src/main/assets/lean/" -r
   echo "Installed runtime into $APP"
 fi

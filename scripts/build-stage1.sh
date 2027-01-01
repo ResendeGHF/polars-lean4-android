@@ -6,7 +6,7 @@
 # same version to drive the build: Lean is written in Lean, and a cross-compiled
 # stage0 cannot run on the build machine.
 #
-#   ./scripts/build-stage1.sh [--ndk PATH] [--host-toolchain PATH]
+#   ./scripts/build-stage1.sh [--ndk PATH] [--host-toolchain PATH] [--gmp-prefix PATH]
 
 set -euo pipefail
 
@@ -18,12 +18,14 @@ ABI="arm64-v8a"
 NDK="${ANDROID_NDK_HOME:-/opt/homebrew/share/android-ndk}"
 HOST_TOOLCHAIN="${LEAN_HOST_TOOLCHAIN:-$HOME/.elan/toolchains/leanprover--lean4---v$LEAN_VERSION}"
 BUILD="${BUILD_DIR:-build-stage1}"
+GMP_PREFIX="${GMP_PREFIX:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --ndk) NDK="$2"; shift 2 ;;
     --host-toolchain) HOST_TOOLCHAIN="$2"; shift 2 ;;
     --build-dir) BUILD="$2"; shift 2 ;;
+    --gmp-prefix) GMP_PREFIX="$2"; shift 2 ;;
     -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -74,6 +76,39 @@ if [ ! -f "$BUILD/openssl-install/lib/libcrypto.a" ]; then
     && PATH="$BIN:$PATH" make install_dev PERL="$(command -v perl)" >> "$BUILD/openssl.log" 2>&1 ) || die "openssl failed, see $BUILD/openssl.log"
 fi
 
+say "Preparing GMP 6.3.0"
+# Lean 4.37.1 requires GMP >= 6.3.0; its .olean header records whether GMP bignum
+# encoding is enabled, and the host stage0 toolchain was built with GMP. Building
+# stage1 with USE_GMP=OFF produces incompatible .olean files ("incompatible header").
+# Use a prebuilt arm64 Android GMP 6.3.0 package (headers + libgmp.so) unless
+# --gmp-prefix/GMP_PREFIX points at another prefix.
+if [ -z "$GMP_PREFIX" ]; then
+  GMP_PREFIX="$BUILD/gmp-install"
+  if [ ! -f "$GMP_PREFIX/include/gmp.h" ] || [ ! -f "$GMP_PREFIX/lib/libgmp.so" ]; then
+    GMP_DEB="$BUILD/libgmp_6.3.0-2_aarch64.deb"
+    GMP_SHA256="5a3c1325638946ca212ddcb89bffb2c4459b4c90757d6e69f820e176534037fa"
+    if [ ! -f "$GMP_DEB" ]; then
+      curl -fL --retry 3 -o "$GMP_DEB" \
+        "https://packages.termux.dev/apt/termux-main/pool/main/libg/libgmp/libgmp_6.3.0-2_aarch64.deb" \
+        || die "failed to download GMP 6.3.0"
+    fi
+    echo "$GMP_SHA256  $GMP_DEB" | sha256sum -c - >/dev/null \
+      || die "GMP package checksum mismatch"
+    rm -rf "$BUILD/gmp-extract"
+    mkdir -p "$BUILD/gmp-extract"
+    ( cd "$BUILD/gmp-extract" && "$BIN/llvm-ar" x "$GMP_DEB" && tar -xf data.tar.xz ) \
+      || die "failed to extract GMP package"
+    mkdir -p "$GMP_PREFIX/include" "$GMP_PREFIX/lib"
+    cp "$BUILD/gmp-extract/data/data/com.termux/files/usr/include/gmp.h" "$GMP_PREFIX/include/gmp.h" \
+      || die "gmp.h missing from GMP package"
+    cp "$BUILD/gmp-extract/data/data/com.termux/files/usr/lib/libgmp.so" "$GMP_PREFIX/lib/libgmp.so" \
+      || die "libgmp.so missing from GMP package"
+  fi
+fi
+[ -f "$GMP_PREFIX/include/gmp.h" ] || die "gmp.h not found under $GMP_PREFIX"
+[ -f "$GMP_PREFIX/lib/libgmp.so" ] || die "libgmp.so not found under $GMP_PREFIX"
+echo "  GMP:   $GMP_PREFIX"
+
 say "Writing cross-compilation shims"
 # LEAN_CC takes a single executable path, so the target, sysroot, libuv headers and
 # -fPIC cannot ride alongside it. Lake invokes $LEAN_CC directly rather than through
@@ -123,6 +158,21 @@ Name: libuv
 Description: libuv for Android
 Version: 1.53.0
 Libs: -L\${libdir} -luv
+Cflags: -I\${includedir}
+EOF
+
+# GMP version discovery goes through pkg-config, and cross-compiling makes CMake
+# ignore host include/library search paths; the paths are also passed explicitly
+# to the root configure below.
+cat > "$BUILD/pkgcfg/gmp.pc" <<EOF
+prefix=$GMP_PREFIX
+exec_prefix=\${prefix}
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: gmp
+Description: GNU MP arbitrary precision arithmetic for Android
+Version: 6.3.0
+Libs: -L\${libdir} -lgmp
 Cflags: -I\${includedir}
 EOF
 
@@ -227,7 +277,10 @@ PKG_CONFIG_PATH="$BUILD/pkgcfg" PKG_CONFIG_LIBDIR="$BUILD/pkgcfg" \
 cmake -S "$BUILD/lean4" -B "$BUILD/stage" \
   -DSTAGE1_PREV_STAGE="$HOST_TOOLCHAIN" \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
-  -DUSE_MIMALLOC=OFF -DUSE_GMP=OFF -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_MIMALLOC=OFF -DUSE_GMP=ON \
+  -DGMP_INCLUDE_DIR="$GMP_PREFIX/include" \
+  -DGMP_LIBRARIES="$GMP_PREFIX/lib/libgmp.so" \
+  -DCMAKE_BUILD_TYPE=Release \
   -DSTAGE1_LEAN_CC_EXE="$BUILD/ndk-cc.sh" \
   -DSTAGE1_OPENSSL_ROOT_DIR="$BUILD/openssl-install" \
   -DSTAGE1_OPENSSL_USE_STATIC_LIBS=ON \
